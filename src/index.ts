@@ -1,6 +1,8 @@
 import { Env, ChatMessage } from "./types";
 
-const MODEL_ID = "@cf/meta/llama-3.1-8b-instruct-fp8";
+// @cf/meta/llama-3.1-8b-instruct-fp8 was retired by Cloudflare on Nov 20, 2026 (now returns 410).
+// Gemma 4 26B A4B is one of Cloudflare's recommended replacements and runs on the Workers Free plan.
+const MODEL_ID = "@cf/google/gemma-4-26b-a4b-it";
 const MAX_MESSAGES = 40;
 const MAX_MESSAGE_CHARS = 12_000;
 const MAX_TOTAL_CHARS = 30_000;
@@ -56,8 +58,11 @@ async function handleChatRequest(request: Request, env: Env): Promise<Response> 
         ? "Current mode: AGENT. Focus on computer-use tasks. When device observations are available, use them to determine the next safe action and verify outcomes."
         : "Current mode: CHAT. Focus on useful conversation, research, explanation, and problem solving.";
     messages.unshift({ role: "system", content: `${BASE_PROMPT}\n\n${modePrompt}` });
-    const inputs = { messages, max_tokens: 1536, stream: true } satisfies AiTextGenerationInput & { stream: true };
-    const stream = await env.AI.run<typeof MODEL_ID>(MODEL_ID, inputs);
+    // Gemma 4 is newer than the generated model typings, so this uses the untyped run overload.
+    // It streams OpenAI-style chunks (choices[0].delta.content); the web, Android and Windows
+    // clients already read that shape alongside the older { response } chunks.
+    const inputs = { messages, max_completion_tokens: 1536, stream: true };
+    const stream = (await env.AI.run(MODEL_ID, inputs)) as unknown as ReadableStream;
     return new Response(stream, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", "connection": "keep-alive" } });
   } catch (error) {
     console.error("Misty Haze error:", error);
