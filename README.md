@@ -1,4 +1,8 @@
-# LLM Chat Application Template
+# Misty Haze
+
+> **Live Worker:** `src/worker.js` is the Misty Haze 6.3.0 agent that runs on Cloudflare (a Durable Object per session, D1 memory, Browser Rendering for web search, and Workers AI models `llama-3.3-70b-instruct-fp8-fast`, `gpt-oss-20b` and `qwen2.5-coder-32b-instruct`). Its API lives under `/api/` (`/api/stream`, `/api/message`, `/api/state`, `/api/history`, `/api/control`, `/api/diagnostics`, with `?session=`). The template chat code in `src/index.ts` and the clients in `public/`, `android/` and `windows/` call `/api/chat`, which the live Worker does not serve, and they are not deployed. D1 schema: `schema.sql`.
+
+## Original template notes
 
 A simple, ready-to-deploy chat application template powered by Cloudflare Workers AI. This template provides a clean starting point for building AI chat applications with streaming responses.
 

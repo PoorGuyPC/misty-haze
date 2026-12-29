@@ -1,22 +1,44 @@
 /**
- * For more details on how to configure Wrangler, refer to:
+ * Mirrors the misty-haze Worker that is live on Cloudflare (Misty Haze 6.3.0,
+ * uploaded through the API on Sept 13, 2026). Bindings and settings below match
+ * the live Worker so a deploy from this repo replaces it with the same code.
  * https://developers.cloudflare.com/workers/wrangler/configuration/
  */
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "misty-haze",
-	"main": "src/index.ts",
-	"compatibility_date": "2025-10-08",
-	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
-	"assets": {
-		"binding": "ASSETS",
-		"directory": "./public"
-	},
-	"observability": {
-		"enabled": true
-	},
+	"main": "src/worker.js",
+	"compatibility_date": "2026-03-24",
 	"ai": {
 		"binding": "AI"
+	},
+	"browser": {
+		"binding": "BROWSER"
+	},
+	"d1_databases": [
+		{
+			"binding": "MISTY_DB",
+			"database_name": "misty-haze-db",
+			"database_id": "f9170dcb-c9d0-41a6-aadd-3edb3b304b94"
+		}
+	],
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "MISTY_AGENT",
+				"class_name": "MistyAgentDO"
+			}
+		]
+	},
+	// The live Worker is already at migration tag v1, so deploys skip this.
+	"migrations": [
+		{
+			"tag": "v1",
+			"new_sqlite_classes": ["MistyAgentDO"]
+		}
+	],
+	"observability": {
+		"enabled": true
 	},
 	"upload_source_maps": true
 }
