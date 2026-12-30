@@ -19,13 +19,19 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      # GitHub's Ubuntu runners already ship the Android SDK at
+      # $ANDROID_HOME. android-actions/setup-android@v3 replaced it with
+      # cmdline-tools 16.0 and then failed on `sdkmanager tools` (package no longer exists).
+      - name: Check preinstalled Android SDK
+        run: |
+          test -n "$ANDROID_HOME" && test -d "$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
