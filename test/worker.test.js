@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import worker from "../src/worker.js";
+import worker, { MistyAgentDO } from "../src/worker.js";
 
 const TOKEN = "test-token-0123456789abcdef";
 
@@ -242,5 +242,233 @@ describe("router", () => {
 		);
 		expect(res.status).toBe(200);
 		expect(calls[0].url.pathname).toBe("/chat");
+	});
+});
+
+describe("request checks after the token (methods, session, body size)", () => {
+	const GET_ROUTES = ["/state", "/diagnostics", "/history", "/api/telemetry", "/agent/state", "/api/history"];
+	const POST_ROUTES = ["/stream", "/message", "/control", "/api/message", "/agent/stream"];
+
+	it("wrong methods on GET routes -> 405 with Allow, agent not called", async () => {
+		const { env, calls } = mockEnv();
+		for (const path of GET_ROUTES) {
+			for (const method of ["POST", "PUT", "DELETE", "PATCH"]) {
+				const res = await worker.fetch(
+					req(path, { method, token: TOKEN, body: method === "DELETE" ? undefined : "{}" }),
+					env,
+				);
+				expect(res.status, `${method} ${path}`).toBe(405);
+				expect(res.headers.get("allow")).toBe("GET, HEAD");
+				expect(res.headers.get("access-control-allow-origin")).toBe("*");
+				expect(await res.json()).toEqual({ error: "Method not allowed" });
+			}
+		}
+		expect(calls).toHaveLength(0);
+	});
+
+	it("wrong methods on POST routes -> 405 with Allow: POST", async () => {
+		const { env, calls } = mockEnv();
+		for (const path of POST_ROUTES) {
+			for (const method of ["GET", "PUT", "DELETE"]) {
+				const res = await worker.fetch(
+					req(path, { method, token: TOKEN, body: method === "PUT" ? "{}" : undefined }),
+					env,
+				);
+				expect(res.status, `${method} ${path}`).toBe(405);
+				expect(res.headers.get("allow")).toBe("POST");
+			}
+		}
+		expect(calls).toHaveLength(0);
+	});
+
+	it("allowed methods still reach the agent (GET, HEAD, POST)", async () => {
+		const { env, calls } = mockEnv();
+		expect((await worker.fetch(req("/state", { token: TOKEN }), env)).status).toBe(200);
+		expect((await worker.fetch(req("/history", { method: "HEAD", token: TOKEN }), env)).status).toBe(200);
+		expect(
+			(await worker.fetch(req("/control", { method: "POST", token: TOKEN, body: "{}" }), env)).status,
+		).toBe(200);
+		expect(calls.map((c) => `${c.method} ${c.url.pathname}`)).toEqual([
+			"GET /state",
+			"HEAD /history",
+			"POST /control",
+		]);
+	});
+
+	it("the method check runs after the token check", async () => {
+		const { env, calls } = mockEnv();
+		const res = await worker.fetch(req("/state", { method: "DELETE" }), env);
+		expect(res.status).toBe(401);
+		expect(calls).toHaveLength(0);
+	});
+
+	it("accepts plain session names up to 64 characters", async () => {
+		const { env, calls } = mockEnv();
+		const names = ["a", "Phone_1", "my-session", "x".repeat(64)];
+		for (const s of names) {
+			const res = await worker.fetch(req(`/state?session=${s}`, { token: TOKEN }), env);
+			expect(res.status, s).toBe(200);
+		}
+		expect(calls.map((c) => c.id)).toEqual(names.map((s) => `session:${s}`));
+	});
+
+	it("an empty session param still means the default session", async () => {
+		const { env, calls } = mockEnv();
+		await worker.fetch(req("/state?session=", { token: TOKEN }), env);
+		expect(calls[0].id).toBe("session:default");
+	});
+
+	it("rejects long or odd session names with 400, agent not called", async () => {
+		const { env, calls } = mockEnv();
+		for (const s of [
+			"x".repeat(65),
+			"x".repeat(5000),
+			"a%20b",
+			"a/b",
+			"..",
+			"a.b",
+			"session%3Aadmin",
+			"%E2%9C%93",
+			"a%00",
+		]) {
+			const res = await worker.fetch(req(`/state?session=${s}`, { token: TOKEN }), env);
+			expect(res.status, s).toBe(400);
+			expect(await res.json()).toEqual({ error: "Invalid session name" });
+		}
+		expect(calls).toHaveLength(0);
+	});
+
+	it("forwards a body of exactly 1 MiB", async () => {
+		const { env, calls } = mockEnv();
+		const body = "x".repeat(1048576);
+		const res = await worker.fetch(req("/message", { method: "POST", token: TOKEN, body }), env);
+		expect(res.status).toBe(200);
+		expect(calls[0].body).toHaveLength(1048576);
+	});
+
+	it("rejects a body over 1 MiB with 413, agent not called", async () => {
+		const { env, calls } = mockEnv();
+		const res = await worker.fetch(
+			req("/message", { method: "POST", token: TOKEN, body: "x".repeat(1048577) }),
+			env,
+		);
+		expect(res.status).toBe(413);
+		expect(await res.json()).toEqual({ error: "Payload too large" });
+		expect(calls).toHaveLength(0);
+	});
+
+	it("rejects an oversized Content-Length before reading the body", async () => {
+		const { env, calls } = mockEnv();
+		let pulled = 0;
+		const stream = new ReadableStream({
+			pull(controller) {
+				pulled++;
+				controller.enqueue(new TextEncoder().encode("x"));
+				controller.close();
+			},
+		});
+		const headers = new Headers({ authorization: `Bearer ${TOKEN}`, "content-length": "5000000" });
+		const res = await worker.fetch(
+			new Request("https://misty.example/message", { method: "POST", headers, body: stream }),
+			env,
+		);
+		expect(res.status).toBe(413);
+		expect(calls).toHaveLength(0);
+		expect(pulled).toBeLessThanOrEqual(1);
+	});
+
+	it("caps a streamed body that has no Content-Length", async () => {
+		const { env, calls } = mockEnv();
+		const chunk = new Uint8Array(256 * 1024).fill(120);
+		let sent = 0;
+		const stream = new ReadableStream({
+			pull(controller) {
+				if (sent >= 8) return controller.close();
+				sent++;
+				controller.enqueue(chunk);
+			},
+		});
+		const headers = new Headers({ authorization: `Bearer ${TOKEN}` });
+		const res = await worker.fetch(
+			new Request("https://misty.example/message", { method: "POST", headers, body: stream }),
+			env,
+		);
+		expect(res.status).toBe(413);
+		expect(calls).toHaveLength(0);
+		// Reading stops once the cap is passed: 5 chunks of 256 KiB, not all 8.
+		expect(sent).toBeLessThan(8);
+	});
+
+	it("does not read the body of a request without a valid token", async () => {
+		const { env, calls } = mockEnv();
+		const res = await worker.fetch(
+			req("/message", { method: "POST", body: "x".repeat(2 * 1048576) }),
+			env,
+		);
+		expect(res.status).toBe(401);
+		expect(calls).toHaveLength(0);
+	});
+});
+
+// The agent itself, with a fake Durable Object state. Only paths that answer
+// before any AI, Browser or D1 call are exercised here.
+describe("MistyAgentDO request parsing", () => {
+	function makeAgent() {
+		const store = new Map();
+		const ctx = {
+			id: { toString: () => "test-agent" },
+			storage: {
+				async get(k) {
+					return store.get(k);
+				},
+				async put(k, v) {
+					store.set(k, v);
+				},
+			},
+		};
+		// The real constructor needs a workerd DurableObjectState, so build the
+		// object without it and set the fields the constructor would set.
+		const agent = Object.create(MistyAgentDO.prototype);
+		Object.assign(agent, {
+			ctx,
+			env: {},
+			session: "test-agent",
+			live: { status: "idle", phase: "idle", progress: 0, active: [], message: "Ready" },
+		});
+		return agent;
+	}
+	const post = (path, body) =>
+		new Request(`https://internal${path}`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body,
+		});
+
+	for (const path of ["/message", "/stream"]) {
+		it(`${path}: invalid JSON -> 400, not 500`, async () => {
+			const agent = makeAgent();
+			for (const body of ["{bad", "", "not json", '{"content":"hi"', "null", "42", '"text"']) {
+				const res = await agent.fetch(post(path, body));
+				expect(res.status, JSON.stringify(body)).toBe(400);
+				expect(await res.json()).toEqual({ error: "Invalid JSON body" });
+			}
+		});
+
+		it(`${path}: valid JSON without content -> 400 Missing content`, async () => {
+			const agent = makeAgent();
+			for (const body of ["{}", '{"content":"   "}', "[]"]) {
+				const res = await agent.fetch(post(path, body));
+				expect(res.status, body).toBe(400);
+				expect(await res.json()).toEqual({ error: "Missing content" });
+			}
+		});
+	}
+
+	it("/control: invalid JSON or a JSON null body does not throw", async () => {
+		const agent = makeAgent();
+		for (const body of ["{bad", "null"]) {
+			const res = await agent.fetch(post("/control", body));
+			expect(res.status, body).toBeLessThan(500);
+		}
 	});
 });
