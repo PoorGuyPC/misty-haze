@@ -26,3 +26,5 @@ jobs:
         run: npm ci
       - name: Typecheck and Wrangler dry run
         run: npm run check
+      - name: Worker tests (token check and routing)
+        run: npm test -- --run
