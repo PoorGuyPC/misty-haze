@@ -101,10 +101,33 @@ describe("token check (authorized)", () => {
 
 	it("rejects the right token without the Bearer scheme", async () => {
 		const { env, calls } = mockEnv();
-		for (const auth of [TOKEN, `bearer ${TOKEN}`, `Basic ${TOKEN}`, `Bearer  ${TOKEN}`]) {
+		for (const auth of [
+			TOKEN,
+			`Basic ${TOKEN}`,
+			`Bearer${TOKEN}`,
+			`Bearer ${TOKEN} extra`,
+			`Bearer ${TOKEN},Bearer ${TOKEN}`,
+			`Token ${TOKEN}`,
+		]) {
 			const res = await worker.fetch(req("/state", { auth }), env);
-			expect(res.status).toBe(401);
+			expect(res.status, auth).toBe(401);
 		}
+		expect(calls).toHaveLength(0);
+	});
+
+	it("treats the Bearer scheme name case-insensitively (RFC 9110 11.1)", async () => {
+		const { env, calls } = mockEnv();
+		for (const auth of [`bearer ${TOKEN}`, `BEARER ${TOKEN}`, `Bearer  ${TOKEN}`]) {
+			const res = await worker.fetch(req("/state", { auth }), env);
+			expect(res.status, auth).toBe(200);
+		}
+		expect(calls).toHaveLength(3);
+	});
+
+	it("does not accept a token that only differs in case", async () => {
+		const { env, calls } = mockEnv();
+		const res = await worker.fetch(req("/state", { token: TOKEN.toUpperCase() }), env);
+		expect(res.status).toBe(401);
 		expect(calls).toHaveLength(0);
 	});
 
@@ -158,6 +181,31 @@ describe("router", () => {
 		const res = await worker.fetch(req("/chat", { method: "POST", body: "{}" }), env);
 		expect(res.status).toBe(200);
 		expect(await res.text()).toMatch(/agentic AI online/);
+		expect(calls).toHaveLength(0);
+	});
+
+	// Odd spellings of a gated path must either be gated or get the banner;
+	// none may reach the agent without a token.
+	it("path tricks never reach the agent without a token", async () => {
+		const { env, calls } = mockEnv();
+		for (const path of [
+			"/api/../state",
+			"/api/%2e%2e/state",
+			"/x/../history",
+			"//api/state",
+			"/api%2Fstate",
+			"/API/state",
+			"/State",
+			"/state/",
+			"/api",
+			"/agent",
+			"/telemetry",
+			"/chat",
+		]) {
+			const res = await worker.fetch(req(path, { method: "POST", body: "{}" }), env);
+			expect([200, 401], path).toContain(res.status);
+			if (res.status === 200) expect(await res.text(), path).toMatch(/agentic AI online/);
+		}
 		expect(calls).toHaveLength(0);
 	});
 
