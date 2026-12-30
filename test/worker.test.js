@@ -209,6 +209,31 @@ describe("router", () => {
 		expect(calls).toHaveLength(0);
 	});
 
+	// "/api//x/state" once reached the agent as https://x/state, skipping the
+	// method check. The path must reach the agent unchanged, host included.
+	it("a // after the prefix stays in the path and never becomes a URL host", async () => {
+		const { env, calls } = mockEnv();
+		for (const [method, path] of [
+			["POST", "/api//x/state"],
+			["POST", "/agent//h/diagnostics?session=a"],
+			["GET", "/api//x/stream"],
+			["PUT", "/api//state"],
+		]) {
+			const res = await worker.fetch(
+				req(path, { method, token: TOKEN, body: method === "GET" ? undefined : "{}" }),
+				env,
+			);
+			expect(res.status, path).toBe(200);
+		}
+		expect(calls.map((c) => `${c.method} ${c.url.host}${c.url.pathname}`)).toEqual([
+			"POST internal//x/state",
+			"POST internal//h/diagnostics",
+			"GET internal//x/stream",
+			"PUT internal//state",
+		]);
+		expect(calls[1].url.searchParams.get("session")).toBe("a");
+	});
+
 	it("strips /agent and /api prefixes before forwarding", async () => {
 		const { env, calls } = mockEnv();
 		await worker.fetch(req("/agent/history", { token: TOKEN }), env);
@@ -463,6 +488,14 @@ describe("MistyAgentDO request parsing", () => {
 			}
 		});
 	}
+
+	it("a path that starts with // is not a route (404)", async () => {
+		const agent = makeAgent();
+		const target = new URL("https://internal");
+		target.pathname = "//x/state";
+		const res = await agent.fetch(new Request(target.toString(), { method: "POST", body: "{}" }));
+		expect(res.status).toBe(404);
+	});
 
 	it("/control: invalid JSON or a JSON null body does not throw", async () => {
 		const agent = makeAgent();
